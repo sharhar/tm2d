@@ -9,6 +9,7 @@ import tqdm
 from typing import Optional
 
 from .ctf.ctf import CTFParams
+from .constants import electron_wavelength
 
 from .base_template import Template
 from .base_comparator import Comparator
@@ -98,6 +99,7 @@ class Plan:
 
         self._status_bar = None
         self.mode = None
+        self._lpp_box_warned = False
         self.cmd_graph = None
 
     def _build(self, mode: str):
@@ -282,10 +284,48 @@ class Plan:
             return "image"
         if self.ctf_side == "auto" and self.image_side_available():
             return "image"
+        self._warn_lpp_template_box(params)
         if self.rotation_sharing != "auto":
             return self.rotation_sharing
         C, K = params.get_ctf_count(), self.template_batch_size
         return "shared" if C >= K and C % K == 0 else "per_slot"
+
+    def _warn_lpp_template_box(self, params: ParamSet):
+        """Template-side CTF with the laser phase plate: warn (once per plan) when the template box does not reach the
+        plate's first ghosts. The standing wave modulates the CTF with period lpp_wlen / (2 f_OL lambda) along the stripe
+        direction u (lpp_angle), so the filtered particle carries copies displaced by d = 2 f_OL lambda / lpp_wlen along u
+        (522 A at 300 kV with the default f_OL and lpp_wlen). Filtered in its box, a copy outside the box wraps around
+        onto the template. The image side filters on the micrograph grid and is not affected. Searched values count
+        with their extremes (largest d, smallest box)."""
+        if self._lpp_box_warned or getattr(self.template, "disable_ctf", False):
+            return
+
+        def values(name):
+            v = getattr(self.ctf_params, name)
+            if v is not None:
+                return np.array([float(v)])
+            return np.asarray(params.ctf_set.combinations_array[:, params.ctf_set.field_names.index(name)], float)
+
+        if not np.any(values("lpp_phase_shift") != 0):
+            return
+        if self.pixel_size is not None:
+            pix = float(self.pixel_size)
+        elif params.pixel_sizes is not None:
+            pix = float(np.min(params.pixel_sizes))
+        else:
+            return
+        d = 2 * values("f_OL").max() * float(np.max(electron_wavelength(values("HT")))) / values("lpp_wlen").min()  # [A]
+        H, W = (int(n) for n in self.template.get_shape())
+        a = np.deg2rad(values("lpp_angle"))
+        with np.errstate(divide="ignore"):   # distance from the box center to its edge along u [A]
+            reach = pix * float(np.min(np.minimum(W / 2 / np.abs(np.cos(a)), H / 2 / np.abs(np.sin(a)))))
+        if d >= reach:
+            self._lpp_box_warned = True
+            warnings.warn(f"template-side CTF with the laser phase plate: the plate's first ghosts lie {d:.0f} A from "
+                          f"the particle along the stripe direction, but the {H} x {W} px template box at {pix:g} A/px "
+                          f"reaches only {reach:.0f} A from its center, so they wrap around onto the template. Use "
+                          f"ctf_side='image' (CTF applied on the micrograph grid), or a box wider than 2 x {d:.0f} A "
+                          f"plus the particle along that direction.", stacklevel=3)
 
     def _submit_slots(self, params: ParamSet, pixel_index: int, p: np.ndarray, r: np.ndarray, c: np.ndarray,
                       rotation_matrices: Optional[np.ndarray]):
@@ -308,7 +348,7 @@ class Plan:
             prefiltered = getattr(self.comparator, "prefiltered", False)
             for ii, field in enumerate([] if prefiltered else params.ctf_set.field_names):
                 self.cmd_graph.set_var(f"{field}_{k}",
-                                       params.ctf_set.combinations_array[c[:, k], ii].astype(np.float32))
+                                       params.ctf_set.shader_combinations[c[:, k], ii].astype(np.float32))
             if self.enable_rotation_weights and not shared:
                 weights = params.rotations_weights[r[:, k]].astype(np.float32)
                 weights[p[:, k] < 0] = 0.0
@@ -339,7 +379,7 @@ class Plan:
                 self.cmd_graph.set_var(f"rotation_weight{k}", weights)
         for d in range(D):
             for ii, field in enumerate(params.ctf_set.field_names):
-                values = params.ctf_set.combinations_array[cc[:, d], ii].astype(np.float32)
+                values = params.ctf_set.shader_combinations[cc[:, d], ii].astype(np.float32)
                 self.cmd_graph.set_var(f"{field}_{d}", values)
         for d in range(D):
             for k in range(K):

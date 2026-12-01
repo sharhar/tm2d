@@ -105,36 +105,8 @@ def apply_ctf_params(ctf_params: CTFParams,
         in_args
     )
 
-e_mass = 0.511e6 # electron mass [eV/c^2]
-e_compton = 2.42631023867e-2 # compton wavelength [A]
-e_charge_SI = 1.602176634e-19 # elementary charge [C]
-J_per_eV = 1.602176634e-19 # joules per electron volt (unit conversion)
-
-def get_gammaLorentz(HT):
-    """
-    Calculates Lorentz factor [dimensionless] from HT [V].
-    Units: [dimensionless]
-    """
-    # note electron mass is in [V]
-    return 1 + HT / e_mass # [dimensionless]
-
-def get_beta(HT):
-    """
-    Calculates electron speed [units of speed of light] from HT [V].
-    """
-    gamma_lorentz = get_gammaLorentz(HT) # Lorentz factor [dimensionless]
-    return np.sqrt(1 - 1 / gamma_lorentz**2) # [units of c]
-
-def get_sigmaE(HT):
-    """
-    Calculates interaction parameter for scaling between projected potential and phase.
-    Units: [rad/(V*A)]
-    """
-    gamma_lorentz = get_gammaLorentz(HT) # Lorentz factor
-    beta = get_beta(HT) # electron speed relative to c [dimensionless]
-    wlen = e_compton / (gamma_lorentz * beta) # wavelength [A]
-    return 2*np.pi / (wlen * HT) * ((e_mass * J_per_eV) + e_charge_SI * HT) /\
-        (2 * e_mass * J_per_eV + e_charge_SI*HT) # [rad/(V*A)]
+# electron optics: defined once in tm2d.constants; the old names are kept for existing imports
+from ..constants import lorentz_gamma as get_gammaLorentz, electron_beta as get_beta, sigma_e as get_sigmaE  # noqa: E402,F401
 
 def get_pixel_size_type(pixel_size):
     return Const[vd.float32] if isinstance(pixel_size, float) else Var[vd.float32]
@@ -296,7 +268,9 @@ def separate_strided_convolution(template_buffer: vd.Buffer, pixel_size, ctf_par
 
     vd.fft.ifft(template_buffer, axis=1, normalize=False)
 
-class TemplateAtomic(Template):
+class TemplateAtomicLegacy(Template):
+    """The atomic template of tm2d up to v0.3.0: every atom the same Gaussian, positions rounded to the grid.
+    Kept as a backup of tm2d.TemplateAtomic (templates/peng.py), which replaces it; it can be removed later."""
     supports_ctf_free = True
     shape: Tuple[int, int]
     atomic_coords: np.ndarray
@@ -313,8 +287,10 @@ class TemplateAtomic(Template):
                  disable_sigma_e: bool = False, # True skips scaling by sigma_e, keeping [V] instead of [rad]
                  fuse_ctf_convolution: bool = False, # True fuses convolution
                  count_atoms: bool = False): # True ONLY counts atoms
-        assert len(shape) == 2, "Shape must be a tuple of two integers (height, width)."
-        assert atomic_coords.ndim == 2 and atomic_coords.shape[1] == 3, "Atomic coordinates must be a 2D array with shape (N, 3)."
+        if not (len(shape) == 2):
+            raise ValueError("Shape must be a tuple of two integers (height, width).")
+        if not (atomic_coords.ndim == 2 and atomic_coords.shape[1] == 3):
+            raise ValueError("Atomic coordinates must be a 2D array with shape (N, 3).")
 
         self.disable_ctf = disable_ctf
         self.disable_sigma_e = disable_sigma_e

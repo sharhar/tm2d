@@ -3,7 +3,7 @@ import numpy as np
 import vkdispatch as vd
 import itertools
 
-from .ctf_params import CTFParams
+from .ctf_params import CTFParams, shader_value
 
 @dataclasses.dataclass
 class CTFSet:
@@ -30,12 +30,18 @@ class CTFSet:
         dynamic_values = [values_dict[field.name] for field in dynamic_fields]
 
         for dyn_val, field in zip(dynamic_values, dynamic_fields):
-            assert dyn_val.ndim == 1, f"Dynamic value for field {field.name} must be a 1D array, got {dyn_val.ndim}D array."
+            if not (dyn_val.ndim == 1):
+                raise ValueError(f"Dynamic value for field {field.name} must be a 1D array, got {dyn_val.ndim}D array.")
 
         combinations = list(itertools.product(*dynamic_values))
 
         self.combinations_array = np.array(combinations)
         self.field_names = [field.name for field in dynamic_fields]
+        # what the GPU receives (amp_contrast as kappa); combinations_array keeps the user's values
+        self.shader_combinations = self.combinations_array.astype(np.float64)
+        for ii, name in enumerate(self.field_names):
+            if self.shader_combinations.size:
+                self.shader_combinations[:, ii] = shader_value(name, self.shader_combinations[:, ii])
         self.lengths = [len(values_dict[field.name]) for field in dynamic_fields]
 
     def get_length(self):
@@ -68,7 +74,7 @@ class CTFSet:
 
             if last_index > 0:
                 for ii, field in enumerate(self.field_names):
-                    input_array[:last_index] = self.combinations_array[start_index:end_index, ii]
+                    input_array[:last_index] = self.shader_combinations[start_index:end_index, ii]
                     cmd_graph.set_var(f"{field}_{batch_id}", np.tile(input_array[:ctf_batch_size], rotations_pixels_batch_size))
 
                 index_arrays[batch_id][0:last_index] = np.arange(start_index, end_index)

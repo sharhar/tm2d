@@ -79,7 +79,8 @@ class Template:
                 if rotations.shape[1] == 4 and rotations.shape[0] == 4:
                     rotations = rotations.reshape(1, 4, 4)
                 else:
-                    assert rotations.shape[1] == 3 , "Rotations must be a 2D array with shape (N, 3)."
+                    if not (rotations.shape[1] == 3):
+                        raise ValueError("Rotations must be a 2D array with shape (N, 3).")
 
                     rotations = self.get_rotation_matrices(rotations)
 

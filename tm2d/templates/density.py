@@ -10,6 +10,20 @@ from ..ctf.ctf import CTFParams, apply_ctfs_to_rfft_signals
 
 import numpy as np
 
+def trilinear_grid_correction(shape, padding_factor) -> np.ndarray:
+    """1 / prod_d sinc^2((n_d - N_d // 2) / (padding_factor N_d)): the multiplier for a real-space map of this shape
+    that undoes the attenuation of trilinear interpolation in its (padded) Fourier transform. Sampling the transform
+    between grid points with a trilinear kernel multiplies the map by the kernel's transform, a sinc^2 per axis that
+    falls from 1 at the center voxel to 0.41 (padding 1) or 0.81 (padding 2) at the edge of the box."""
+    corr = np.ones(shape)
+    for ax, n in enumerate(shape):
+        x = (np.arange(n) - n // 2) / (padding_factor * n)
+        sl = [None] * len(shape)
+        sl[ax] = slice(None)
+        corr = corr / np.sinc(x)[tuple(sl)] ** 2
+    return corr
+
+
 def center_pad_density(density_array: np.ndarray, padding_factor: int) -> np.ndarray:
     if padding_factor == 1:
         return density_array
@@ -234,23 +248,40 @@ class TemplateDensity(Template):
                  density_pixel_size: float,
                  transformed: bool = False,
                  disable_ctf: bool = False,
-                 padding_factor: int = 1):
-        assert density_array.ndim == 3, "Density array must be a 3D array."
+                 padding_factor: int = 1,
+                 grid_correct: bool = True,
+                 mag_matrix: np.ndarray = None):
+        """density_array: the map, indexed [z, y, x] (projection along the first axis), cubic; or its Fourier
+        transform with transformed=True.
+        grid_correct: multiply the map by trilinear_grid_correction before the transform, so that slices sampled
+          between Fourier grid points are not attenuated toward the edge of the box (the particle's outer parts,
+          i.e. its fine detail, lose up to tens of percent at padding 1 without it). On by default; not available
+          with transformed=True, where the map is not at hand.
+        mag_matrix: RELION's anisotropic magnification matrix M (rlnMagMat00..11; the CTFParams mag_matrix). The
+          slice is sampled at R^-1 (M s), as RELION predicts its reference images; pass the same M to CTFParams."""
+        if not (density_array.ndim == 3):
+            raise ValueError("Density array must be a 3D array.")
         # the template box is the volume's (shape[0], shape[1]) and extract_fft_slices scales Fourier coordinates by
         # one size for all axes, so only cubic volumes give correct slices
         if not (density_array.shape[0] == density_array.shape[1] == density_array.shape[2]):
             raise ValueError(f"Density array must be cubic, got shape {density_array.shape}")
-        assert padding_factor >= 1, "Padding factor must be at least 1."
+        if not (padding_factor >= 1):
+            raise ValueError("Padding factor must be at least 1.")
 
         self.disable_ctf = disable_ctf
+        self.mag_matrix = None if mag_matrix is None else np.asarray(mag_matrix, dtype=np.float64).reshape(2, 2)
         self.density_padding_factor = int(padding_factor)
         self.shape = (density_array.shape[0], density_array.shape[1])
         self.density_pixel_size = density_pixel_size
 
         if transformed:
-            assert self.density_padding_factor == 1, "Padding is only supported for real-space density arrays."
+            if not (self.density_padding_factor == 1):
+                raise ValueError("Padding is only supported for real-space density arrays.")
             self.density_array = density_array.astype(np.complex64)
         else:
+            if grid_correct:
+                density_array = (density_array * trilinear_grid_correction(
+                    density_array.shape, self.density_padding_factor)).astype(np.float32)
             self.density_array = center_pad_density(
                 density_array,
                 self.density_padding_factor
@@ -307,7 +338,12 @@ class TemplateDensity(Template):
         return template_buffer
 
     def _get_rotation_matrices(self, rotations: np.ndarray) -> np.ndarray:
-        return make_density_template_rotation_matrix(rotations).astype(np.float32)
+        m = make_density_template_rotation_matrix(rotations)           # (n, 4, 4), stored transposed
+        if self.mag_matrix is not None:
+            E = np.eye(4)
+            E[:2, :2] = self.mag_matrix                                # acts on (x, y) = (column, row) frequencies
+            m = np.transpose(np.transpose(m, (0, 2, 1)) @ E, (0, 2, 1))   # sample at R^-1 (M s)
+        return np.ascontiguousarray(m).astype(np.float32)
 
     def get_shape(self) -> tuple:
         return self.shape

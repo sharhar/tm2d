@@ -100,10 +100,11 @@ class ResultsPixel(Results):
         False for particle boxes (template as large as the image, or output_radius set); see
         Results.edges_excluded. Excluded positions are NaN in every map (best index -1), with the map shapes
         unchanged."""
+        if not (len(shape) == 3):
+            raise ValueError("Shape must be a 3D tuple (L, H, W).")
         self.exclude_edges_setting = self._check_edge_setting(exclude_edges)
         self.micrograph_shape = (int(shape[1]), int(shape[2]))
         self.valid_mask = None
-        assert len(shape) == 3, "Shape must be a 3D tuple (L, H, W)."
 
         micrograph_count = int(shape[0])
         width = int(shape[1]) if output_radius is None else int(output_radius * 2)
