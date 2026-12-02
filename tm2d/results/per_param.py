@@ -158,7 +158,7 @@ class ResultsParam(Results):
         bounds = np.array([ylo, yhi, xlo, xhi], dtype=np.int32)
         shifts = np.array([H // 2, W // 2], dtype=np.int32)
         # the mean and variance divide by the number of pixels actually reduced: the valid positions, within the
-        # 2r x 2r output box if output_radius is set (before: H * W, which made the mean ~0 and inflated z)
+        # 2r x 2r output box if output_radius is set (dividing by H * W instead would make the mean ~0 and inflate z)
         raw_y, raw_x = np.arange(H), np.arange(W)
         if self.output_radius is not None:
             r = self.output_radius
@@ -204,7 +204,7 @@ class ResultsParam(Results):
                 with vc.if_block(indices[i] >= 0):
                     if scale_buff is not None:
                         # scale max, mean and variance first, so the 1e-6 regularizer acts on the normalized map
-                        # as in v0.3.0 (the unscaled map's variance is ~ ||t||_w^2, which can be ~1e-6 itself)
+                        # (the unscaled map's variance is ~ ||t||_w^2, which can be ~1e-6 itself)
                         s = (1.0 / vc.sqrt(scale_buff[input_index] * inv_n)).to_register()
                         max_val = (reduced_values.x * s).to_register()
                         mean_val = (reduced_values.y * s / float(pixel_count)).to_register()

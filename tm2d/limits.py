@@ -1,9 +1,8 @@
 """Device size limits that vkdispatch does not check itself.
 
 A storage buffer larger than the device's maxStorageBufferRange (4 GiB - 1 on NVIDIA's Vulkan driver) is allocated
-without error, but shaders silently read / write garbage beyond the limit (found 2026-11-22: 8 x 4096^2 micrographs
-with 8 templates per batch gave MIP 0 on 6 of 8 micrographs; a 1024^3 density volume gave no scores at all). tm2d
-checks its large allocations against the limit and raises instead.
+without error, but shaders silently read / write garbage beyond the limit.
+tm2d checks its large allocations against the limit and raises instead.
 """
 import numpy as np
 import vkdispatch as vd

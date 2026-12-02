@@ -1,4 +1,4 @@
-"""Prefiltered micrographs for coarse-to-fine searches (log entry 29).
+"""Prefiltered micrographs for coarse-to-fine searches.
 
 The image-side CTF search scores X_d(u) = sum_s conj(T) conj(C_d) Y w e^{2 pi i s.u} / N / ||c_d * t||_w (see
 ComparatorCrossCorrelation.compare_template). The image part, g_d = F^-1[Y w conj(C_d)], does not depend on the

@@ -53,7 +53,7 @@ class Results:
         exclude_edges=True / False as given; "auto" (default): excluded for micrograph searches (template smaller than
         the image in both dimensions, no output_radius; valid positions only), not for particle boxes (template as
         large as the image, or a local search with output_radius: every position is scored, the circular
-        correlation, as in tm2d v0.3.0)."""
+        correlation)."""
         if self.exclude_edges_setting is True and self.template_shape is None:
             raise ValueError("exclude_edges=True needs the template shape: call set_template_shape() (Plan does)")
         if self.exclude_edges_setting != "auto":

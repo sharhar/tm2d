@@ -14,11 +14,10 @@ from ..ctf.ctf import ctf_filter
 def crop_mapping(in_buff: Buff[f32], sum_buffer: Buff[vc.v3], micrograph_shape: Const[vc.iv2], template_width: Const[vc.i32]):
     """Pads each template, centered, into a (micrograph_shape) grid as (t - mean_edge) / std_box.
 
-    Subtracting the mean of the box's edge pixels makes the template ~0 at the box
-    edge, so the zero padding adds no step. Dividing by std_box only keeps values O(1); the score is normalized by
-    the template's exact (whitened) norm later, so this scale cancels. template_width = the real box width w: the
-    rfft layout (h, w//2 + 1) holds w + 1 (odd w) or w + 2 (even w) floats per row, so w cannot be read off the
-    buffer shape (before: (w//2) * 2 was assumed, which dropped the last column of odd-width boxes)."""
+    Subtracting the mean of the box's edge pixels makes the template ~0 at the box edge, so the zero padding adds no step.
+    Dividing by std_box only keeps values O(1); the score is normalized by the template's exact (whitened) norm later, so this scale cancels.
+    template_width = the real box width w: the rfft layout (h, w//2 + 1) holds w + 1 (odd w) or w + 2 (even w) floats per row,
+    so w cannot be read off the buffer shape."""
     read_op = vd.fft.read_op()
 
     ind = read_op.io_index.to_dtype(vc.i32)
@@ -195,7 +194,7 @@ def comparator_radial_table(weights: RadialWeights, shape) -> RadialWeights:
 
 def make_norm_reduction():
     """Row sums of the (micrographs * templates, columns * threads) partials of the fused norm (= N ||t||_w^2).
-    Built per comparator (a module-level reduction was not safe to share between plans; entry 8). The results
+    Built per comparator (a module-level reduction was not safe to share between plans). The results
     kernels turn the sums into 1 / ||t||_w themselves, saving a dispatch per graph instance."""
     @vd.reduce.map_reduce(vd.reduce.SubgroupAdd, axes=[1])
     def sum_partials(partials: Buff[f32]) -> f32:
@@ -242,8 +241,7 @@ class ComparatorCrossCorrelation(Comparator):
         self.norm_method = norm_method
         self.prefiltered = bool(prefiltered)
         if int(shape[2]) % 2:
-            # the rfft layouts here (and the results kernels, which recover W as 2 * (W//2 + 1) - 2) assume an even
-            # width; odd widths used to give wrong scores silently
+            # the rfft layouts here (and the results kernels, which recover W as 2 * (W//2 + 1) - 2) assume an even width
             raise ValueError(f"micrograph width {shape[2]} is odd: crop or pad it to an even width")
 
         check_buffer_bytes((shape[0], shape[1], shape[2] // 2 + 1), 8, "micrograph spectrum buffer",
@@ -566,7 +564,7 @@ class ComparatorCrossCorrelation(Comparator):
 
             # kernel passes: the M * D kernels (kernel m * D + d) in CTF-major order, at most kernels_per_pass per
             # shader. A long unrolled kernel loop (e.g. 8 micrographs x 4 CTFs = 32) made the 4096^2 column pass ~10%
-            # slower than the template side's 8 (log entry 26); each pass redoes the forward column FFT instead.
+            # slower than the template side's 8; each pass redoes the forward column FFT instead.
             if image_ctf is None:
                 passes = [list(range(M))]
             else:

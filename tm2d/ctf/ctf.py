@@ -9,9 +9,6 @@ from .ctf_params import CTFParams
 
 E_MASS = 0.511e6 # eV/c^2
 E_COMPTON = 2.42631e-2 # A
-#ALPHA = 0.0072973525693
-#HBAR = 1.0545718001e-34
-#C_REL = 299792458
 
 def do_int_check(other):
     return isinstance(other, int) or np.issubdtype(type(other), np.integer)

@@ -5,7 +5,7 @@ inverse FFT -> write), with one addition: while the kernel map multiplies each t
 image, it also accumulates factor(s) * w(s) * |T(s)|^2 in a register, and after the map every thread writes its sum
 into a small partials buffer (one float per thread and kernel). A tiny reduction then gives
 ||t||_w^2 * N = sum_s w(s) |T(s)|^2 over the full micrograph grid, for every (micrograph, template), with no extra
-FFT. vkdispatch 0.1.0 internals are used (fft_context, io manager, grid.tid); they are pinned by tm2d's dependency.
+FFT. vkdispatch 0.1.0 internals are used (fft_context, io manager, grid.tid).
 """
 from typing import Tuple
 

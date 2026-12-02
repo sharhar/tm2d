@@ -96,7 +96,7 @@ class ResultsPixel(Results):
     def __init__(self, shape: tuple, output_radius: int = None, exclude_edges="auto") -> None:
         """exclude_edges: True = report only positions where the template lies fully inside the micrograph
         ("valid" positions only; elsewhere the circular correlation wraps the template onto the opposite edge);
-        False = every position (circular correlation, as v0.3.0); "auto" (default) = True for micrograph searches,
+        False = every position (circular correlation); "auto" (default) = True for micrograph searches,
         False for particle boxes (template as large as the image, or output_radius set); see
         Results.edges_excluded. Excluded positions are NaN in every map (best index -1), with the map shapes
         unchanged."""

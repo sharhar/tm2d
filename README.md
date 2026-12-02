@@ -10,6 +10,7 @@ Runtime dependencies are listed in `pyproject.toml`:
 
 - Python >= 3.9
 - `numpy`
+- `tqdm`
 - `vkdispatch==0.1.0`
 - `setuptools>=59.0`
 

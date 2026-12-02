@@ -87,8 +87,8 @@ class CTFParams:
 
     def __init__(self,
                 HT: float = 300e3,
-                Cs: float = 2.7e7,
-                Cc: float = 2.7e7,
+                Cs: float = 0e7,
+                Cc: float = 5.3e7,
                 energy_spread_fwhm: float = 0.3,
                 accel_voltage_std: float = 0.07e-6,
                 OL_current_std: float = 0.1e-6,
@@ -97,11 +97,11 @@ class CTFParams:
                 B: float = 0,
                 amp_contrast: float = 0.07,
                 zernike: float = 0,
-                lpp: float = 0,
-                NA: float = 0.05,
-                f_OL: float = 20e7,
-                lpp_rot: float = 0,
-                defocus: float = 10000,
+                lpp: float = 86.0,
+                NA: float = 0.047,
+                f_OL: float = 14.1e7,
+                lpp_rot: float = -2.03,
+                defocus: float = 0,
                 A_mag: float = 0,
                 A_ang: float = 0,
                 mag_matrix: np.ndarray = None,
@@ -337,8 +337,8 @@ class CTFParams:
         with open(file_path, 'r') as f:
             data = json.load(f)
 
-        # set the fields directly: __init__ takes mag_matrix / even_zernike / odd_zernike, not mag_00, e_zern_0, ...
-        # (before: always TypeError); None = a searched field
+        # set the fields directly: __init__ takes mag_matrix / even_zernike / odd_zernike, not mag_00, e_zern_0, ...;
+        # None = a searched field
         obj = cls()
         for field in dataclasses.fields(cls):
             if field.name not in data:

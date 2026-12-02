@@ -43,9 +43,7 @@ class Plan:
     across micrographs (None = all in one pass).
 
     A prefiltered comparator (tm2d.prefilter) gets CTF-free projections and per-slot filling (its data hold one CTF:
-    "shared" would leave template_batch_size - 1 slots of each instance empty, so it is ignored with a warning).
-
-    Measured speeds by regime: see the user guide (review/tm2d_user_guide.md) and log entries 26-32."""
+    "shared" would leave template_batch_size - 1 slots of each instance empty, so it is ignored with a warning)."""
     template: Template
     comparator: Comparator
     results: Results
