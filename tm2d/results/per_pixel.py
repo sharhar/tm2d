@@ -8,8 +8,7 @@ from ..base_results import valid_center_range
 from ..limits import check_buffer_bytes
 
 # To avoid errors from the limited precision of floating point numbers, we use 2 32-bit floats
-# to approximate a higher precision accumulator.
-# Algorithm modified from this paper: https://link.springer.com/article/10.1007/pl00009321
+# to approximate a higher precision accumulator. Algorithm modified from doi:10.1007/PL00009321
 def double_precision_add_f32(dsa: vc.Const[vc.v2], dsb: vc.Const[vc.f32]) -> vc.v2:
     t2 = (dsa.y + dsb).to_register()
     dsc_x = (dsa.x + t2).to_register()
@@ -35,8 +34,8 @@ def accumulate(
         rotation_weights: list,
         scales: list,
         *index_values: vc.Var[vc.i32]):
-    """rotation_weights: one weight per slot (constant 1 or graph variables). scales: one factor per slot
-    (shader expressions) or None."""
+    """rotation_weights: one weight per slot (constant 1 or graph variables)
+    scales: one factor per slot (shader expressions) or None."""
 
     mip = vc.new_float_register(0, var_name="mip")
 
@@ -100,10 +99,11 @@ class ResultsPixel(Results):
         False for particle boxes (template as large as the image, or output_radius set); see
         Results.edges_excluded. Excluded positions are NaN in every map (best index -1), with the map shapes
         unchanged."""
+        if not (len(shape) == 3):
+            raise ValueError("Shape must be a 3D tuple (L, H, W).")
         self.exclude_edges_setting = self._check_edge_setting(exclude_edges)
         self.micrograph_shape = (int(shape[1]), int(shape[2]))
         self.valid_mask = None
-        assert len(shape) == 3, "Shape must be a 3D tuple (L, H, W)."
 
         micrograph_count = int(shape[0])
         width = int(shape[1]) if output_radius is None else int(output_radius * 2)

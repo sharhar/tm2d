@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tm2d"
-version = "0.4.0"
+version = "0.5.1"
 authors = [
-  { name="Shahar Sandhaus", email="shahar.sandhaus@berkeley.edu" },
   { name="Petar Petrov", email="ppetrov@berkeley.edu" },
+  { name="Shahar Sandhaus", email="shahar.sandhaus@berkeley.edu" },
 ]
 description = "A Python module for 2D template matching"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 classifiers = [
     "Programming Language :: Python :: 3",
     "License :: OSI Approved :: MIT License",

@@ -42,11 +42,9 @@ class Template:
                       template_count: int = 1,
                       cmd_graph: vd.CommandGraph = None,
                       apply_ctf: bool = True) -> vd.RFFTBuffer:
-        """
-        This abstract method should return a buffer containing the sampled and filtered template in real space.
-        """
+        """Return a buffer containing the sampled and filtered template in real space. Implemented in subclasses."""
 
-        raise NotImplementedError("make_template must be implemented in a subclass.")
+        raise NotImplementedError("_make_template must be implemented in a subclass.")
 
     def make_template(self,
                       rotations: Union[vc.Var[vc.m4], List[int], np.ndarray],
@@ -58,8 +56,7 @@ class Template:
         """Record the rendering of template_count templates (real space, (template_count, h, w) RFFTBuffer).
 
         apply_ctf=False: projections without the CTF (other filters, e.g. the atomic template's Gaussian, still
-        apply). Only for templates with supports_ctf_free; the template's own disable_ctf setting is not changed.
-        """
+        apply). Only for templates with supports_ctf_free; the template's own disable_ctf setting is not changed."""
         if not apply_ctf and not self.supports_ctf_free:
             raise NotImplementedError(f"{type(self).__name__} cannot render CTF-free projections "
                                       "(supports_ctf_free is False)")
@@ -79,7 +76,8 @@ class Template:
                 if rotations.shape[1] == 4 and rotations.shape[0] == 4:
                     rotations = rotations.reshape(1, 4, 4)
                 else:
-                    assert rotations.shape[1] == 3 , "Rotations must be a 2D array with shape (N, 3)."
+                    if not (rotations.shape[1] == 3):
+                        raise ValueError("Rotations must be a 2D array with shape (N, 3).")
 
                     rotations = self.get_rotation_matrices(rotations)
 
@@ -93,7 +91,7 @@ class Template:
         )
 
     def _get_rotation_matrices(self, rotations: np.ndarray) -> np.ndarray:
-        raise NotImplementedError("get_rotation_matrices must be implemented in a subclass.")
+        raise NotImplementedError("_get_rotation_matrices must be implemented in a subclass.")
 
     def get_rotation_matrices(self, rotations: Union[np.ndarray, Tuple[float, float, float]]) -> np.ndarray:
         if not isinstance(rotations, np.ndarray):
@@ -105,8 +103,5 @@ class Template:
         return self._get_rotation_matrices(rotations)
 
     def get_shape(self) -> tuple:
-        """
-        Return the shape of the template.
-        This method should be implemented in subclasses to return the correct shape.
-        """
+        """Return the shape of the template. Implemented in subclasses."""
         raise NotImplementedError("get_shape must be implemented in a subclass.")

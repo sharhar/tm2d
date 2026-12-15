@@ -5,7 +5,8 @@ import vkdispatch.codegen as vc
 def valid_center_range(n: int, m: int) -> tuple:
     """Inclusive range of map indices (results maps, centered convention) at which a template of size m lies fully
     inside an image of size n. A template with top-left corner at t peaks at index t + m // 2 (the micrograph pixel
-    under the template's center, for even and odd n), and t runs over 0 .. n - m (a "valid" correlation: the template lies fully inside the image).
+    under the template's center, for even and odd n), and t runs over 0 .. n - m
+    (a "valid" correlation: the template lies fully inside the image).
     Results maps are the raw circular correlation fftshifted: map index i = (raw index + n // 2) % n."""
     lo = m // 2
     return lo, lo + n - m
@@ -18,10 +19,7 @@ class Results:
         raise NotImplementedError("check_comparison must be implemented in a subclass.")
 
     def reset(self):
-        """
-        Reset the results to their initial state.
-        This method should be implemented in subclasses to reset any internal state.
-        """
+        """Reset the results to their initial state. Implemented in subclasses, which reset any internal state."""
         raise NotImplementedError("reset must be implemented in a subclass.")
 
     template_shape = None
@@ -63,8 +61,6 @@ class Results:
         return self.template_shape[0] < int(image_shape[0]) and self.template_shape[1] < int(image_shape[1])
 
     def compile_results(self, templates_count: int, total_weight: float = None):
-        """
-        Compile the results after all comparisons have been made.
-        This method should be implemented in subclasses to compile the results into a final form that can be easily accessed.
-        """
+        """Compile the results after all comparisons have been made. Implemented in subclasses, which put the results
+        into a final form that can be easily accessed."""
         raise NotImplementedError("compile_results must be implemented in a subclass.")

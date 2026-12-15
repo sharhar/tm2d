@@ -6,18 +6,21 @@ from vkdispatch.codegen.abbreviations import Buff, f32, c64, v2, Const
 import numpy as np
 
 from ..plan import Comparator
-from ..weights import RadialWeights, edge_mask   # edge_mask: one definition, in weights.py
+from ..weights import RadialWeights, edge_mask
 from .fused_conv import FusedNormState, make_fused_norm_convolution_shader
 from ..ctf.ctf import ctf_filter
 
 @vd.map
-def crop_mapping(in_buff: Buff[f32], sum_buffer: Buff[vc.v3], micrograph_shape: Const[vc.iv2], template_width: Const[vc.i32]):
-    """Pads each template, centered, into a (micrograph_shape) grid as (t - mean_edge) / std_box.
+def crop_mapping(in_buff: Buff[f32], sum_buffer: Buff[vc.v3], micrograph_shape: Const[vc.iv2], template_width: Const[vc.i32],
+                 edge_weight: Const[f32]):
+    """Pads each template, centered, into a (micrograph_shape) grid as (t - edge_weight * mean_edge) / std_box
+    (edge_weight 1 or 0: the comparator's mean_subtraction "edge" or "none").
 
     Subtracting the mean of the box's edge pixels makes the template ~0 at the box edge, so the zero padding adds no step.
-    Dividing by std_box only keeps values O(1); the score is normalized by the template's exact (whitened) norm later, so this scale cancels.
-    template_width = the real box width w: the rfft layout (h, w//2 + 1) holds w + 1 (odd w) or w + 2 (even w) floats per row,
-    so w cannot be read off the buffer shape."""
+    Dividing by std_box serves only to keep values O(1); the score is normalized by the template's exact (whitened)
+    norm later, so this scale cancels.
+    template_width = the real box width w. The rfft layout (h, w//2 + 1) holds w + 1 (odd w) or w + 2 (even w)
+    floats per row, so w cannot be read off the buffer shape."""
     read_op = vd.fft.read_op()
 
     ind = read_op.io_index.to_dtype(vc.i32)
@@ -53,7 +56,7 @@ def crop_mapping(in_buff: Buff[f32], sum_buffer: Buff[vc.v3], micrograph_shape: 
         mean_box = (sums.x / n_box).to_register()
         std_box = vc.sqrt(sums.y / n_box - mean_box * mean_box).to_register()
 
-        read_op.register.real = (in_buff[read_index_flat] - sums.z / n_edge) / std_box
+        read_op.register.real = (in_buff[read_index_flat] - edge_weight * sums.z / n_edge) / std_box
         read_op.register.imag = 0
 
 @vd.shader(exec_size=lambda args: args.buf.size)
@@ -107,12 +110,18 @@ def _make_calc_sums(width: int):
 @vd.map
 def whitened_norm_map(carrier: Buff[c64], template_ft: Buff[c64], weights: Buff[f32], template_count: Const[vc.i32],
                       last_column_single: Const[vc.i32]) -> f32:
-    """One term of sum_k A_k |T_k|^2 over the lag grid for the (micrograph m, template k) plane of `carrier`
-    (shape (M*K, G_h, G_w//2 + 1); only its shape is used). The rfft half-plane counts twice, except column 0
-    and, for even G_w, the Nyquist column."""
+    """Per-pixel term of the whitened squared norm of one template under one micrograph's noise weights:
+    weight(s) * |template FT(s)|^2 at frequency s. calc_whitened_norms sums these over each plane.
+
+    The grid is the lag grid (self.norm_grid, at least 2 * box - 1 per side, see lag_window_weights), stored as an
+    rfft half-plane. The first axis of `carrier` indexes (micrograph, template) pairs, micrograph-major; `carrier`
+    supplies only the iteration shape, not data. Because the template is real, each stored column also stands for
+    its mirror image and is counted twice, except column 0 and, for an even grid width, the last (Nyquist) column,
+    which are their own mirrors."""
+
     ind = vd.reduce.mapped_io_index()
     c = vc.ravel_index(ind, carrier.shape).to_register()
-    mk = c.x.to_dtype(vc.i32).to_register()
+    mk = c.x.to_dtype(vc.i32).to_register()                 # (micrograph m, template k)
     m = (mk // template_count).to_register()
     k = (mk - m * template_count).to_register()
     cz = c.z.to_dtype(vc.i32).to_register()
@@ -127,6 +136,17 @@ def whitened_norm_map(carrier: Buff[c64], template_ft: Buff[c64], weights: Buff[
 @vd.reduce.reduce(0, axes=[1, 2], mapping_function=whitened_norm_map)
 def calc_whitened_norms(a: Const[f32], b: Const[f32]) -> f32:
     return a + b
+
+def fft_size_supported(n: int, max_prime: int = 13) -> bool:
+    """True if every prime factor of n is <= max_prime (the sizes vkdispatch's FFT takes)."""
+    k = int(n)
+    for p in (2, 3, 5, 7, 11, 13):
+        if p > max_prime:
+            break
+        while k % p == 0:
+            k //= p
+    return k == 1
+
 
 def next_fft_size(n: int, max_prime: int = 13) -> int:
     """Smallest even integer >= n whose prime factors are all <= max_prime (even: tm2d's rfft layout assumes an
@@ -176,7 +196,7 @@ def lag_window_weights(weights, shape, template_shape, grid):
 def comparator_radial_table(weights: RadialWeights, shape) -> RadialWeights:
     """The RadialWeights the fused comparator actually uses for an (M, H, W) or (H, W) shape: `weights` resampled
     (linear in s, last value held) onto the comparator's fixed table of 2 samples per Fourier-pixel spacing out to the
-    corner of Fourier space, in float32. tm2d.prefilter uses it so that a prefiltered image matches the full
+    corner of Fourier space, in float32. tm2d.prefilter uses this so that a prefiltered image matches the full
     search's w."""
     H, W = (int(n) for n in tuple(shape)[-2:])
     M = int(shape[0]) if len(tuple(shape)) == 3 else 1
@@ -217,7 +237,7 @@ class ComparatorCrossCorrelation(Comparator):
       "fused" (default): w is radial (tm2d.RadialWeights, e.g. tm2d_utils.whitening_radial_weights) and
           ||t||_w is summed inside the fused column pass on the full grid, at no extra FFT; the 1 / ||t||_w factor
           is applied by the results stage (self.score_norms, 1 / sqrt(score_norms * score_norm_inv_n)).
-      "lag_grid": any 2-D w (array on the rfft2 half-plane); ||t||_w from an extra FFT on a small lag grid
+      "lag_grid": any 2D w (array on the rfft2 half-plane); ||t||_w from an extra FFT on a small lag grid
           (lag_window_weights), applied before the inverse FFT.
       None (default): "fused", or "lag_grid" if prefiltered.
 
@@ -229,8 +249,17 @@ class ComparatorCrossCorrelation(Comparator):
     (tm2d.prefilter.prefilter_micrograph), compared with CTF-free projections; set_data then applies no weights and
     takes the lag-grid norm weights from norm_lag_weights. Implies norm_method="lag_grid"."""
 
-    def __init__(self, shape: tuple, template_shape: tuple, norm_method: str = None, prefiltered: bool = False):
-        assert len(shape) == 3, "Shape must be a 3D tuple (N, H, W) but got: {}".format(shape)
+    def __init__(self, shape: tuple, template_shape: tuple, norm_method: str = None, prefiltered: bool = False,
+                 mean_subtraction: str = "edge"):
+        """mean_subtraction: what is subtracted from each template on its box before it is padded to the micrograph.
+        "edge" (default): the mean of the box's edge pixels. Removes the pedestal a zero-DC template sits on
+            relative to the particle, without relying on the template's low frequencies.
+        "none": nothing, for templates that carry their true DC (TemplateAtomic(keep_dc=True))."""
+        if mean_subtraction not in ("edge", "none"):
+            raise ValueError(f"mean_subtraction must be 'edge' or 'none', not {mean_subtraction!r}")
+        self.mean_subtraction = mean_subtraction
+        if not (len(shape) == 3):
+            raise ValueError("Shape must be a 3D tuple (N, H, W) but got: {}".format(shape))
         if norm_method is None:
             norm_method = "lag_grid" if prefiltered else "fused"
         if norm_method not in ("fused", "lag_grid"):
@@ -241,8 +270,13 @@ class ComparatorCrossCorrelation(Comparator):
         self.norm_method = norm_method
         self.prefiltered = bool(prefiltered)
         if int(shape[2]) % 2:
-            # the rfft layouts here (and the results kernels, which recover W as 2 * (W//2 + 1) - 2) assume an even width
+            # rfft layouts (and the results kernels, which recover W as 2 * (W//2 + 1) - 2) assume an even width
             raise ValueError(f"micrograph width {shape[2]} is odd: crop or pad it to an even width")
+        for name, n in (("height", int(shape[1])), ("width", int(shape[2]))):
+            if not fft_size_supported(n):
+                # vkdispatch's FFT refuses such a size, but only when the plan first runs
+                raise ValueError(f"micrograph {name} {n} has a prime factor above 13, which the FFT does not support: "
+                                 f"pad it to {next_fft_size(n)} (tm2d.next_fft_size) or crop it")
 
         check_buffer_bytes((shape[0], shape[1], shape[2] // 2 + 1), 8, "micrograph spectrum buffer",
                            "Use fewer micrographs per plan.")
@@ -278,9 +312,10 @@ class ComparatorCrossCorrelation(Comparator):
         if isinstance(weights, RadialWeights):
             weights = weights.evaluate((H, W), M)
         weights = np.asarray(weights, dtype=np.float64)
-        assert weights.shape in ((H, W // 2 + 1), (M, H, W // 2 + 1)), \
-            f"weights must have shape ({H}, {W // 2 + 1}) or ({M}, {H}, {W // 2 + 1}), got {weights.shape}"
-        assert np.all(np.isfinite(weights)) and np.all(weights >= 0), "weights must be finite and non-negative"
+        if not (weights.shape in ((H, W // 2 + 1), (M, H, W // 2 + 1))):
+            raise ValueError(f"weights must have shape ({H}, {W // 2 + 1}) or ({M}, {H}, {W // 2 + 1}), got {weights.shape}")
+        if not (np.all(np.isfinite(weights)) and np.all(weights >= 0)):
+            raise ValueError("weights must be finite and non-negative")
         w = np.broadcast_to(weights, (M, H, W // 2 + 1)).copy()
         w[:, edge_mask((H, W))] = 0.0
         self.weights = w
@@ -309,21 +344,23 @@ class ComparatorCrossCorrelation(Comparator):
         nw = np.asarray(noise_weights, dtype=np.float64)
         nw = nw[None] if nw.ndim == 2 else nw
         Hf, Wf = (int(n) for n in full_shape)
-        assert nw.shape[1:] == (Hf, Wf // 2 + 1), f"noise weights {nw.shape[1:]} do not match the full shape {(Hf, Wf)}"
+        if not (nw.shape[1:] == (Hf, Wf // 2 + 1)):
+            raise ValueError(f"noise weights {nw.shape[1:]} do not match the full shape {(Hf, Wf)}")
         nw = nw.copy()
         nw[:, edge_mask((Hf, Wf))] = 0.0
         return np.stack([lag_window_weights(a, (Hf, Wf), self.template_shape, self.norm_grid) for a in nw])
 
     def set_data(self, data: np.ndarray, weights=None):
         """data: (N, H, W) or (H, W) micrographs.
-        weights: None (w = 1), tm2d.RadialWeights (w = 1/P; one table or one per micrograph), or, with
-        norm_method='lag_grid' only, a 2-D array w on the rfft2 half-plane (unshifted), (H, W//2+1) or (N, H, W//2+1)."""
+        weights: None (w = 1), tm2d.RadialWeights (w = 1/P; one table or one per micrograph), or, if
+        norm_method='lag_grid', a 2D array w on the rfft2 half-plane (unshifted), (H, W//2+1) or (N, H, W//2+1)."""
         if data.ndim == 2:
             data = data.reshape((1, *data.shape))
 
-        assert data.ndim == 3, "Micrographs must be a 3D array (N, H, W)."
-        assert data.shape == tuple(self.micrographs_buffer.real_shape), \
-            f"data shape {data.shape} != comparator shape {tuple(self.micrographs_buffer.real_shape)}"
+        if not (data.ndim == 3):
+            raise ValueError("Micrographs must be a 3D array (N, H, W).")
+        if not (data.shape == tuple(self.micrographs_buffer.real_shape)):
+            raise ValueError(f"data shape {data.shape} != comparator shape {tuple(self.micrographs_buffer.real_shape)}")
         if self.prefiltered:
             # the data are already whitened and CTF-filtered (crops of a filtered image): no weighting and no DC
             # removal here (a crop's local mean is real signal of the filtered image); weights = the lag-grid norm
@@ -383,7 +420,8 @@ class ComparatorCrossCorrelation(Comparator):
         truncation of the CTF's delocalized fringes and no CTF aliasing on the box grid. The template's forward FFT is
         shared by the D CTFs (they are extra kernels of the fused column pass: M * D kernels). Output maps are ordered
         (micrograph m, CTF d, template k), so per micrograph the D * K maps are slot d * K + k. Fused norms only."""
-        assert normalize, "Normalization is mandatory for cross-correlation."
+        if not normalize:
+            raise ValueError("Normalization is mandatory for cross-correlation.")
         if output_radius is None and trim_to_valid:
             output_radius = self.valid_trim_radius()
         D = 1 if image_ctf is None else int(image_ctf.count)
@@ -418,6 +456,7 @@ class ComparatorCrossCorrelation(Comparator):
             template_sum,
             (hb, Wm),
             int(template_buffer.real_shape[2]),
+            1.0 if self.mean_subtraction == "edge" else 0.0,
             buffer_shape=(template_buffer.shape[0], hb, Wm),
             input_map=crop_mapping,
             r2c=True
@@ -465,7 +504,8 @@ class ComparatorCrossCorrelation(Comparator):
             # exact (whitened) norm of each template against each micrograph's weights, on the lag grid
             Gh, Gw = self.norm_grid
             template_ft = vd.RFFTBuffer((K, Gh, Gw))
-            vd.fft.fft(template_ft, template_buffer, template_sum, (Gh, Gw), int(template_buffer.real_shape[2]), buffer_shape=(K, Gh, Gw),
+            vd.fft.fft(template_ft, template_buffer, template_sum, (Gh, Gw), int(template_buffer.real_shape[2]),
+                       1.0 if self.mean_subtraction == "edge" else 0.0, buffer_shape=(K, Gh, Gw),
                        input_map=crop_mapping, r2c=True)
             vd.fft.fft(template_ft, buffer_shape=template_ft.shape, axis=1)
             norm_carrier = vd.Buffer((M * K, Gh, Gw // 2 + 1), vd.complex64)
@@ -557,8 +597,8 @@ class ComparatorCrossCorrelation(Comparator):
             map_types = [vc.Buffer[c64], vc.Buffer[f32], vc.Buffer[f32]]
             ctf_call_args = []
             if image_ctf is not None:
-                from ..templates.atomic import get_pixel_size_type
-                map_types += [get_pixel_size_type(image_ctf.pixel_size)] + image_ctf.ctf_params.get_type_list(D)
+                from ..templates.peng import _pixel_size_type
+                map_types += [_pixel_size_type(image_ctf.pixel_size)] + image_ctf.ctf_params.get_type_list(D)
                 ctf_call_args = [image_ctf.pixel_size] + list(image_ctf.args)
             fused_map = vd.map(func=fused_body, input_types=map_types)
 
