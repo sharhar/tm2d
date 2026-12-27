@@ -9,6 +9,7 @@ import tqdm
 from typing import Optional
 
 from .ctf.ctf import CTFParams
+from .constants import electron_wavelength
 
 from .base_template import Template
 from .base_comparator import Comparator
@@ -19,28 +20,31 @@ class Plan:
     """Exhaustive search of templates against micrographs. The command graph is built (compiled) when the ParamSet is
     known, by prepare() or the first run(), and rebuilt only when the mode it needs changes.
 
+    rotation, pixel_size, ctf_params: any of these left as None are bound as variables in the command graph, including
+    individual CTFParams fields. Anything given a value is held fixed.
+
     ctf_side: where the CTF is applied.
       "image": CTF-free projections; the comparator applies each CTF on the micrograph's own Fourier grid
           (ComparatorCrossCorrelation.compare_template, image_ctf). No box truncation or aliasing of the CTF, and a
           projection's forward FFT is shared by ctf_batch_size CTFs. A graph instance holds template_batch_size
           rotations x ctf_batch_size CTFs (M * ctf_batch_size * template_batch_size correlation maps).
       "template": the CTF is applied to each template in its box; slots filled as rotation_sharing says.
-      "auto" (default): "image" when image_side_available() (a comparator with image_ctf and fused norms, a template
-          with supports_ctf_free and its CTF not disabled, rotation_sharing "auto"), for any number of CTF values,
+      "auto" (default): "image" when image_side_available() (a comparator with image_ctf and fused norms + a template
+          with supports_ctf_free and its CTF not disabled + rotation_sharing "auto"), for any number of CTF values,
           so a parameter scores the same whether it is searched alone or with others; else "template".
     A template built with disable_ctf=True is searched without any CTF: "auto" then uses the template side, and
     "image" raises.
 
-    rotation_sharing (template side): how the template_batch_size slots of a graph instance are filled.
+    rotation_sharing (template-side): how the template_batch_size slots of a graph instance are filled.
       "per_slot": any (rotation, CTF) combination of one pixel size per slot, one projection per slot.
       "shared": the slots of an instance share one rotation and hold template_batch_size CTF values (one projection
           per instance; cheaper with many CTF values).
       "auto" (default): "shared" if the number of CTF values is a multiple of template_batch_size, else "per_slot".
 
-    ctf_batch_size (image side): None = per ParamSet, the largest divisor of the number of CTF values for which the
-    correlation maps fit in one device buffer (no padded CTF slots). kernels_per_pass (image side): the comparator's
-    fused column pass handles at most this many (micrograph, CTF) kernels per shader, CTF-major, reusing each CTF
-    across micrographs (None = all in one pass).
+    ctf_batch_size (image-side): None = per ParamSet, the largest divisor of the number of CTF values for which the
+    correlation maps fit in one device buffer (no padded CTF slots).
+    kernels_per_pass (image-side): the comparator's fused column pass handles at most this many (micrograph, CTF)
+    kernels per shader, CTF-major, reusing each CTF across micrographs (None = all in one pass).
 
     A prefiltered comparator (tm2d.prefilter) gets CTF-free projections and per-slot filling (its data hold one CTF:
     "shared" would leave template_batch_size - 1 slots of each instance empty, so it is ignored with a warning)."""
@@ -62,12 +66,12 @@ class Plan:
                  rotation: Optional[np.ndarray] = None,
                  pixel_size: Optional[float] = None,
                  ctf_params: Optional[CTFParams] = None,
-                 template_batch_size: int = 8,
-                 output_radius: Optional[int] = None,
+                 template_batch_size: int = 8,                  # K
+                 output_radius: Optional[int] = None,           # constrained search box length is 2 * output_radius
                  enable_rotation_weights: bool = False,
                  rotation_sharing: str = "auto",
                  ctf_side: str = "auto",
-                 ctf_batch_size: Optional[int] = None,
+                 ctf_batch_size: Optional[int] = None,          # D: number of CTFs per instance (image side only)
                  kernels_per_pass: Optional[int] = 8):
 
         if rotation_sharing not in ("auto", "per_slot", "shared"):
@@ -96,6 +100,7 @@ class Plan:
 
         self._status_bar = None
         self.mode = None
+        self._lpp_box_warned = False
         self.cmd_graph = None
 
     def _build(self, mode: str):
@@ -168,9 +173,9 @@ class Plan:
         if self.rotation is not None:
             rotations = self.template.get_rotation_matrices(self.rotation)
         elif mode == "per_slot":
-            rotations = [self.cmd_graph.bind_var(f"rotation_matrix{k}") for k in range(K)]   # one per slot
+            rotations = [self.cmd_graph.bind_var(f"rotation_matrix{k}") for k in range(K)]      # one per slot
         else:
-            rotations = self.cmd_graph.bind_var("rotation_matrix")                            # shared by the slots
+            rotations = self.cmd_graph.bind_var("rotation_matrix")                              # shared by the slots
 
         pixel_size = self.cmd_graph.bind_var("pixel_size") if self.pixel_size is None else self.pixel_size
         if getattr(self.comparator, "prefiltered", False):
@@ -212,7 +217,6 @@ class Plan:
             weights,
             *[self.cmd_graph.bind_var(f"index{k}") for k in range(K)]
         )
-
 
     def set_data(self, data: np.ndarray, weights=None):
         """weights: optional whitening weights for the comparator (see ComparatorCrossCorrelation.set_data)."""
@@ -280,10 +284,48 @@ class Plan:
             return "image"
         if self.ctf_side == "auto" and self.image_side_available():
             return "image"
+        self._warn_lpp_template_box(params)
         if self.rotation_sharing != "auto":
             return self.rotation_sharing
         C, K = params.get_ctf_count(), self.template_batch_size
         return "shared" if C >= K and C % K == 0 else "per_slot"
+
+    def _warn_lpp_template_box(self, params: ParamSet):
+        """Template-side CTF with the LPP: warn (once per plan) when the template box does not reach the LPP's first
+        ghosts. The standing wave modulates the CTF with period lpp_wlen / (2 f_OL lambda) along the stripe direction
+        u (lpp_angle), so the filtered particle carries copies displaced by d = 2 f_OL lambda / lpp_wlen along u
+        (522 A at 300 kV with f_OL = 14.1 mm and 1064 nm light). Filtered in its box, a copy outside the box wraps
+        around onto the template. The image side filters on the micrograph grid and is not affected. Searched values
+        count with their extremes (largest d, smallest box)."""
+        if self._lpp_box_warned or getattr(self.template, "disable_ctf", False):
+            return
+
+        def values(name):
+            v = getattr(self.ctf_params, name)
+            if v is not None:
+                return np.array([float(v)])
+            return np.asarray(params.ctf_set.combinations_array[:, params.ctf_set.field_names.index(name)], float)
+
+        if not np.any(values("lpp_phase_shift") != 0):
+            return
+        if self.pixel_size is not None:
+            pix = float(self.pixel_size)
+        elif params.pixel_sizes is not None:
+            pix = float(np.min(params.pixel_sizes))
+        else:
+            return
+        d = 2 * values("f_OL").max() * float(np.max(electron_wavelength(values("HT")))) / values("lpp_wlen").min()  # [A]
+        H, W = (int(n) for n in self.template.get_shape())
+        a = np.deg2rad(values("lpp_angle"))
+        with np.errstate(divide="ignore"):   # distance from the box center to its edge along u [A]
+            reach = pix * float(np.min(np.minimum(W / 2 / np.abs(np.cos(a)), H / 2 / np.abs(np.sin(a)))))
+        if d >= reach:
+            self._lpp_box_warned = True
+            warnings.warn(f"template-side CTF with the laser phase plate (LPP): the LPP's first ghosts lie "
+                          f"{d:.0f} A from the particle along the stripe direction, but the {H} x {W} px template "
+                          f"box at {pix:g} A/px reaches only {reach:.0f} A from its center, so they wrap around onto "
+                          f"the template. Use ctf_side='image' (CTF applied on the micrograph grid), or a box wider "
+                          f"than 2 x {d:.0f} A plus the particle along that direction.", stacklevel=3)
 
     def _submit_slots(self, params: ParamSet, pixel_index: int, p: np.ndarray, r: np.ndarray, c: np.ndarray,
                       rotation_matrices: Optional[np.ndarray]):
@@ -306,7 +348,7 @@ class Plan:
             prefiltered = getattr(self.comparator, "prefiltered", False)
             for ii, field in enumerate([] if prefiltered else params.ctf_set.field_names):
                 self.cmd_graph.set_var(f"{field}_{k}",
-                                       params.ctf_set.combinations_array[c[:, k], ii].astype(np.float32))
+                                       params.ctf_set.shader_combinations[c[:, k], ii].astype(np.float32))
             if self.enable_rotation_weights and not shared:
                 weights = params.rotations_weights[r[:, k]].astype(np.float32)
                 weights[p[:, k] < 0] = 0.0
@@ -337,7 +379,7 @@ class Plan:
                 self.cmd_graph.set_var(f"rotation_weight{k}", weights)
         for d in range(D):
             for ii, field in enumerate(params.ctf_set.field_names):
-                values = params.ctf_set.combinations_array[cc[:, d], ii].astype(np.float32)
+                values = params.ctf_set.shader_combinations[cc[:, d], ii].astype(np.float32)
                 self.cmd_graph.set_var(f"{field}_{d}", values)
         for d in range(D):
             for k in range(K):

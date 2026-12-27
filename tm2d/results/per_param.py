@@ -120,7 +120,7 @@ class ResultsParam(Results):
 
     def __init__(self, batch_count: int, total_indices: int, output_radius: int = None, exclude_edges="auto") -> None:
         """exclude_edges: True = the max and the moments use only positions where the template lies fully inside
-        the micrograph (valid positions only; elsewhere the circular correlation wraps the template onto the
+        the micrograph (valid positions only; elsewhere, the circular correlation wraps the template onto the
         opposite edge); False = every position; "auto" (default) = True for micrograph searches, False for particle
         boxes (template as large as the image, or output_radius set); see Results.edges_excluded."""
         self.exclude_edges_setting = self._check_edge_setting(exclude_edges)
@@ -158,7 +158,7 @@ class ResultsParam(Results):
         bounds = np.array([ylo, yhi, xlo, xhi], dtype=np.int32)
         shifts = np.array([H // 2, W // 2], dtype=np.int32)
         # the mean and variance divide by the number of pixels actually reduced: the valid positions, within the
-        # 2r x 2r output box if output_radius is set (dividing by H * W instead would make the mean ~0 and inflate z)
+        # 2r x 2r output box if output_radius is set
         raw_y, raw_x = np.arange(H), np.arange(W)
         if self.output_radius is not None:
             r = self.output_radius
@@ -170,7 +170,7 @@ class ResultsParam(Results):
             raise ValueError("no valid positions: the template does not fit inside the micrograph / output box")
 
         # rotation weights do not enter the per-parameter scores; a score scale (fused norms) is applied to the
-        # reduced max, sum and sum of squares before the z-score
+        # reduced max, sum, and sum of squares before the z-score
         scale_types = [vc.Buff[vc.f32]] if self.score_norms is not None else []
         inv_n = self.score_norm_inv_n
 
@@ -235,14 +235,12 @@ class ResultsParam(Results):
     def compile_results(self, template_count: int, total_weight: float = None):
         _ = template_count, total_weight
 
-        # We do an element wise max reduction on the buffer because
-        # each of the devices will have only written to a portion of the buffer
-        # (which is unique to each device). So this will give us the full combined result.
+        # We do an element wise max reduction on the buffer because each of the devices will have only written to a
+        # portion of the buffer (which is unique to each device). So this will give us the full combined result.
         all_best_values = np.array(self.best_values_buffer.read())
         all_best_mips = np.array(self.best_mip_values_buffer.read())
 
-        # Select the device slot that produced the winning z-score, then read both
-        # z-score and matching MIP from that same slot.
+        # Select device slot that produced the winning z-score, then read both z-score and matching MIP from that slot.
         max_indices = np.argmax(all_best_values, axis=0)
         gather_indices = np.expand_dims(max_indices, axis=0)
         self.compiled_best_values = np.take_along_axis(all_best_values, gather_indices, axis=0)[0]
@@ -250,12 +248,12 @@ class ResultsParam(Results):
 
         self.compiled = True
 
-    def get_zscore_list(self, params: ParamSet):
+    def get_zscore(self, params: ParamSet):
         flat_zscore = self.compiled_best_values[:, :params.get_total_count()]
         zscore_shape = params.get_tensor_shape(flat_zscore.shape[0])[:-1]
         return flat_zscore.reshape(zscore_shape)
 
-    def get_mip_list(self, params: ParamSet):
+    def get_mip(self, params: ParamSet):
         flat_mip = self.compiled_best_mip_values[:, :params.get_total_count()]
         mip_shape = params.get_tensor_shape(flat_mip.shape[0])[:-1]
         return flat_mip.reshape(mip_shape)
